@@ -11,10 +11,23 @@ import (
 
 type ResourceInitializer func(ctx context.Context, js jetstream.JetStream, topic string) (
 	jetstream.Consumer,
-	func(context.Context, watermill.LoggerAdapter),
 	error)
 
 type StreamConfigurator func(string) jetstream.StreamConfig
+
+// This is useful if you want a shared stream for multiple topics.
+// Example: you need a job to be run on a specific worker of many
+// Set the stream name to be the global subject and the topic can then be an id for the server.
+type StaticStreamConfigurer struct {
+	streamName string
+}
+
+func (s StaticStreamConfigurer) config(topic string) jetstream.StreamConfig {
+	return jetstream.StreamConfig{
+		Name:     s.streamName,
+		Subjects: []string{topic},
+	}
+}
 
 func defaultStreamConfigurator(topic string) jetstream.StreamConfig {
 	return jetstream.StreamConfig{
@@ -34,26 +47,31 @@ func workQueueStreamConfigurator(topic string) jetstream.StreamConfig {
 type ConsumerConfigurator func(string, string) jetstream.ConsumerConfig
 
 func defaultConsumerConfigurator(topic string, group string) jetstream.ConsumerConfig {
-	var name string
 	if group != "" {
-		name = fmt.Sprintf("watermill__%s__%s", group, topic)
+		return jetstream.ConsumerConfig{
+			Durable:   fmt.Sprintf("watermill__%s__%s", group, topic),
+			AckPolicy: jetstream.AckExplicitPolicy,
+		}
 	} else {
-		name = fmt.Sprintf("watermill__%s", topic)
+		return jetstream.ConsumerConfig{
+			Name:      fmt.Sprintf("watermill__%s__%s", topic, watermill.NewShortUUID()),
+			AckPolicy: jetstream.AckExplicitPolicy,
+		}
 	}
-
-	return jetstream.ConsumerConfig{Name: name, AckPolicy: jetstream.AckExplicitPolicy}
 }
 
 // ExistingConsumer is used to connect to a stream/consumer that already exist with the given topic name - it will not attempt creation of any broker-managed resources.
 // It takes as an argument a function to transform the topic into a consumer name, passing nil will invoke the default behavior
 // consumerName := fmt.Sprintf("watermill__%s", topic)
+// Is this used? This effectively does the same thing as the grouped consumer
+// Can remove the above callback if unnecessary
 func ExistingConsumer(consumerNamer ConsumerConfigurator, group string) ResourceInitializer {
-	return func(ctx context.Context, js jetstream.JetStream, topic string) (jetstream.Consumer, func(context.Context, watermill.LoggerAdapter), error) {
+	return func(ctx context.Context, js jetstream.JetStream, topic string) (jetstream.Consumer, error) {
 		streamConfig := defaultStreamConfigurator(topic)
 
 		stream, err := js.Stream(ctx, streamConfig.Name)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to get stream for topic %s: %w", topic, err)
+			return nil, fmt.Errorf("failed to get stream for topic %s: %w", topic, err)
 		}
 
 		if consumerNamer == nil {
@@ -64,56 +82,99 @@ func ExistingConsumer(consumerNamer ConsumerConfigurator, group string) Resource
 
 		consumer, err := stream.Consumer(ctx, consumerName)
 
-		return consumer, nil, err
+		return consumer, err
 	}
 }
 
 // GroupedConsumer builds a callback to create a consumer in the given group.
-// The closing function is not returned since a single subscription in the group cannot know when the backing consumer should be deleted.
+// Durable ensures it is persistent
 func GroupedConsumer(groupName string) ResourceInitializer {
-	return func(ctx context.Context, js jetstream.JetStream, topic string) (jetstream.Consumer, func(context.Context, watermill.LoggerAdapter), error) {
-		consumer, _, err := createOrUpdateConsumerWithCloser(ctx, js, topic, groupName, workQueueStreamConfigurator, defaultConsumerConfigurator)
-		return consumer, nil, err
+	return func(
+		ctx context.Context,
+		js jetstream.JetStream,
+		topic string) (jetstream.Consumer, error) {
+		return createOrUpdateConsumer(
+			ctx,
+			js,
+			topic,
+			workQueueStreamConfigurator,
+			jetstream.ConsumerConfig{
+				Durable:       fmt.Sprintf("watermill__%s__%s", groupName, topic),
+				FilterSubject: topic,
+				AckPolicy:     jetstream.AckExplicitPolicy,
+			},
+		)
 	}
 }
 
-// EphemeralConsumer builds a callback to create a consumer, returning a function that will be used to delete the broker-managed consumer.
+func ephemerealConsumerConfig(topic string) jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
+		Name:          fmt.Sprintf("watermill__%s__%s", topic, watermill.NewShortUUID()),
+		FilterSubject: topic,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+	}
+}
+
+// EphemeralConsumer builds a callback to create a consumer
+// No group name ensures that it is created using Name NOT Durable and will automatically delete itself on disconnect
 func EphemeralConsumer() ResourceInitializer {
-	return func(ctx context.Context, js jetstream.JetStream, topic string) (jetstream.Consumer,
-		func(context.Context, watermill.LoggerAdapter),
-		error) {
-		return createOrUpdateConsumerWithCloser(ctx, js, topic, watermill.NewShortUUID(), defaultStreamConfigurator, defaultConsumerConfigurator)
+	return func(
+		ctx context.Context,
+		js jetstream.JetStream,
+		topic string,
+	) (jetstream.Consumer, error) {
+		return createOrUpdateConsumer(
+			ctx,
+			js,
+			topic,
+			defaultStreamConfigurator,
+			ephemerealConsumerConfig(topic),
+		)
 	}
 }
 
-func createOrUpdateConsumerWithCloser(ctx context.Context,
+// EphemeralConsumer builds a callback to create a consumer with a static subject name
+// No group name ensures that it is created using Name NOT Durable and will automatically delete itself on disconnect
+func EphemeralConsumerFromStaticStream(streamName string) ResourceInitializer {
+	return func(
+		ctx context.Context,
+		js jetstream.JetStream,
+		topic string,
+	) (jetstream.Consumer, error) {
+		return createOrUpdateConsumer(
+			ctx,
+			js,
+			topic,
+			StaticStreamConfigurer{streamName}.config,
+			jetstream.ConsumerConfig{
+				Name:          fmt.Sprintf("watermill__%s__%s", topic, watermill.NewShortUUID()),
+				FilterSubject: topic,
+				AckPolicy:     jetstream.AckExplicitPolicy,
+			},
+		)
+	}
+}
+
+func createOrUpdateConsumer(ctx context.Context,
 	js jetstream.JetStream,
-	topic, group string,
+	topic string,
 	configureStream StreamConfigurator,
-	configureConsumer ConsumerConfigurator) (
+	consumerConfig jetstream.ConsumerConfig,
+) (
 	jetstream.Consumer,
-	func(context.Context, watermill.LoggerAdapter),
 	error) {
 	streamConfig := configureStream(topic)
 	stream, err := js.Stream(ctx, streamConfig.Name)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get stream for topic %s: %w", topic, err)
+		return nil, fmt.Errorf("failed to get stream for topic %s: %w", topic, err)
 	}
 
-	cfg := configureConsumer(topic, group)
-
-	consumer, err := stream.CreateOrUpdateConsumer(ctx, cfg)
-
+	consumer, err := stream.CreateOrUpdateConsumer(ctx, consumerConfig)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get consumer for topic %s: %w", topic, err)
+		return nil, fmt.Errorf("failed to get consumer for topic %s: %w", topic, err)
 	}
 
-	return consumer, func(cctx context.Context, logger watermill.LoggerAdapter) {
-		deleteErr := stream.DeleteConsumer(cctx, cfg.Name)
-		if deleteErr != nil {
-			logger.Error("failed to delete consumer", deleteErr, watermill.LogFields{})
-		}
-	}, err
+	return consumer, err
 }
 
 // consume manages callback-based consumption of data from the provided JetStream consumer

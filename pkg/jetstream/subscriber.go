@@ -91,12 +91,9 @@ func (s *Subscriber) SubscribeInitialize(topic string) error {
 
 // Subscribe establishes a JetStream subscription to the given topic.
 func (s *Subscriber) Subscribe(ctx context.Context, topic string) (<-chan *message.Message, error) {
-	consumer, closer, err := s.consumerBuilder(ctx, s.js, topic)
+	consumer, err := s.consumerBuilder(ctx, s.js, topic)
 
 	cleanup := func() {
-		if closer != nil {
-			defer closer(ctx, s.logger)
-		}
 		s.outputsWg.Done()
 	}
 

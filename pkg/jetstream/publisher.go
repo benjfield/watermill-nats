@@ -21,6 +21,7 @@ type Publisher struct {
 	logger          watermill.LoggerAdapter
 	configureStream StreamConfigurator
 	trackMsgID      bool
+	streamNames     map[string]string
 }
 
 // NewPublisher creates a new watermill JetStream publisher.
@@ -55,15 +56,20 @@ func newPublisher(nc *nats.Conn, config *PublisherConfig) (*Publisher, error) {
 		logger:          config.Logger,
 		configureStream: config.ConfigureStream,
 		trackMsgID:      config.TrackMessageID,
+		streamNames:     make(map[string]string),
 	}, nil
 }
 
 // Publish sends provided watermill messages to the given topic.
 func (p *Publisher) Publish(topic string, messages ...*message.Message) error {
-	streamConfig := p.configureStream(topic)
+	streamName, ok := p.streamNames[topic]
+	if !ok {
+		streamName = p.configureStream(topic).Name
+		p.streamNames[topic] = streamName
+	}
 	for _, m := range messages {
 		// TODO: how can we handle eg routing metadata without fallback to *nats.Msg
-		nm, err := p.m.Marshal(streamConfig.Name, m)
+		nm, err := p.m.Marshal(streamName, m)
 		if err != nil {
 			return fmt.Errorf("failed to marshal: %w", err)
 		}
