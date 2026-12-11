@@ -17,6 +17,7 @@ var _ message.Subscriber = &Subscriber{}
 
 // Subscriber provides a watermill subscriber interface to NATS JetStream
 type Subscriber struct {
+	StreamDetailer
 	nc                *nats.Conn
 	js                jetstream.JetStream
 	logger            watermill.LoggerAdapter
@@ -28,7 +29,6 @@ type Subscriber struct {
 	subsLock          *sync.RWMutex
 	consumerBuilder   ResourceInitializer
 	nakDelay          Delay
-	configureStream   StreamConfigurator
 	configureConsumer ConsumerConfigurator
 	consumeOptions    []jetstream.PullConsumeOpt
 	ackAsync          bool
@@ -59,6 +59,7 @@ func newSubscriber(nc *nats.Conn, config *SubscriberConfig) (*Subscriber, error)
 		return nil, fmt.Errorf("initializing jetstream: %w", err)
 	}
 	return &Subscriber{
+		StreamDetailer:    config.StreamDetails,
 		nc:                nc,
 		js:                js,
 		closing:           make(chan struct{}),
@@ -68,7 +69,6 @@ func newSubscriber(nc *nats.Conn, config *SubscriberConfig) (*Subscriber, error)
 		closeTimeout:      5 * time.Second,
 		subsLock:          &sync.RWMutex{},
 		consumerBuilder:   config.ResourceInitializer,
-		configureStream:   config.ConfigureStream,
 		configureConsumer: config.ConfigureConsumer,
 		consumeOptions:    config.ConsumeOptions,
 		ackAsync:          config.AckAsync,
@@ -82,21 +82,20 @@ func (s *Subscriber) SubscribeInitialize(topic string) error {
 	// TODO: how much should we allow customization here
 	// do stream and consumer creator functions need to be separately overrideable?
 	// or would config builders suffice?
-	_, err := s.js.CreateStream(context.Background(), s.configureStream(topic))
-	if err != nil {
-		return fmt.Errorf("cannot initialize subscribe: %w", err)
+	if s.StreamDetailer != nil {
+		_, err := s.js.CreateStream(context.Background(), s.streamConfig(topic))
+		if err != nil {
+			return fmt.Errorf("cannot initialize subscribe: %w", err)
+		}
 	}
 	return nil
 }
 
 // Subscribe establishes a JetStream subscription to the given topic.
 func (s *Subscriber) Subscribe(ctx context.Context, topic string) (<-chan *message.Message, error) {
-	consumer, closer, err := s.consumerBuilder(ctx, s.js, topic)
+	consumer, err := s.consumerBuilder(ctx, s.js, topic)
 
 	cleanup := func() {
-		if closer != nil {
-			defer closer(ctx, s.logger)
-		}
 		s.outputsWg.Done()
 	}
 

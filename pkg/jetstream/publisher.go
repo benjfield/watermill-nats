@@ -15,12 +15,12 @@ var _ message.Publisher = &Publisher{}
 
 // Publisher provides a watermill publisher interface to NATS JetStream
 type Publisher struct {
-	nc              *nats.Conn
-	js              jetstream.JetStream
-	m               wmnats.Marshaler
-	logger          watermill.LoggerAdapter
-	configureStream StreamConfigurator
-	trackMsgID      bool
+	SubjectGetter
+	nc         *nats.Conn
+	js         jetstream.JetStream
+	m          wmnats.Marshaler
+	logger     watermill.LoggerAdapter
+	trackMsgID bool
 }
 
 // NewPublisher creates a new watermill JetStream publisher.
@@ -49,21 +49,22 @@ func newPublisher(nc *nats.Conn, config *PublisherConfig) (*Publisher, error) {
 	}
 
 	return &Publisher{
-		nc:              nc,
-		js:              jsapi,
-		m:               &wmnats.NATSMarshaler{},
-		logger:          config.Logger,
-		configureStream: config.ConfigureStream,
-		trackMsgID:      config.TrackMessageID,
+		SubjectGetter: config.GetSubject,
+		nc:            nc,
+		js:            jsapi,
+		m:             &wmnats.NATSMarshaler{},
+		logger:        config.Logger,
+		trackMsgID:    config.TrackMessageID,
 	}, nil
 }
 
 // Publish sends provided watermill messages to the given topic.
 func (p *Publisher) Publish(topic string, messages ...*message.Message) error {
-	streamConfig := p.configureStream(topic)
+	subject := p.subject(topic)
+
 	for _, m := range messages {
 		// TODO: how can we handle eg routing metadata without fallback to *nats.Msg
-		nm, err := p.m.Marshal(streamConfig.Name, m)
+		nm, err := p.m.Marshal(subject, m)
 		if err != nil {
 			return fmt.Errorf("failed to marshal: %w", err)
 		}
