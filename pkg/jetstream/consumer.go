@@ -3,6 +3,7 @@ package jetstream
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/ThreeDotsLabs/watermill"
 	"github.com/ThreeDotsLabs/watermill/message"
@@ -97,11 +98,10 @@ func GroupedConsumer(groupName string) ResourceInitializer {
 			ctx,
 			js,
 			topic,
-			workQueueStreamConfigurator,
+			SimpleStreamDetails{},
 			jetstream.ConsumerConfig{
-				Durable:       fmt.Sprintf("watermill__%s__%s", groupName, topic),
-				FilterSubject: topic,
-				AckPolicy:     jetstream.AckExplicitPolicy,
+				Durable:   fmt.Sprintf("watermill__%s__%s", groupName, topic),
+				AckPolicy: jetstream.AckExplicitPolicy,
 			},
 		)
 	}
@@ -109,9 +109,9 @@ func GroupedConsumer(groupName string) ResourceInitializer {
 
 func ephemerealConsumerConfig(topic string) jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
-		Name:          fmt.Sprintf("watermill__%s__%s", topic, watermill.NewShortUUID()),
-		FilterSubject: topic,
-		AckPolicy:     jetstream.AckExplicitPolicy,
+		Durable:           fmt.Sprintf("watermill__%s__%s", topic, watermill.NewShortUUID()),
+		InactiveThreshold: 2 * time.Minute,
+		AckPolicy:         jetstream.AckExplicitPolicy,
 	}
 }
 
@@ -127,7 +127,7 @@ func EphemeralConsumer() ResourceInitializer {
 			ctx,
 			js,
 			topic,
-			defaultStreamConfigurator,
+			SimpleStreamDetails{},
 			ephemerealConsumerConfig(topic),
 		)
 	}
@@ -135,7 +135,7 @@ func EphemeralConsumer() ResourceInitializer {
 
 // EphemeralConsumer builds a callback to create a consumer with a static subject name
 // No group name ensures that it is created using Name NOT Durable and will automatically delete itself on disconnect
-func EphemeralConsumerFromStaticStream(streamName string) ResourceInitializer {
+func EphemeralConsumerFromFixedStream(streamName string) ResourceInitializer {
 	return func(
 		ctx context.Context,
 		js jetstream.JetStream,
@@ -145,11 +145,12 @@ func EphemeralConsumerFromStaticStream(streamName string) ResourceInitializer {
 			ctx,
 			js,
 			topic,
-			StaticStreamConfigurer{streamName}.Config,
+			FixedStreamDetails{streamName},
 			jetstream.ConsumerConfig{
-				Name:          fmt.Sprintf("watermill__%s__%s", topic, watermill.NewShortUUID()),
-				FilterSubject: topic,
-				AckPolicy:     jetstream.AckExplicitPolicy,
+				Durable:           fmt.Sprintf("watermill__%s__%s", topic, watermill.NewShortUUID()),
+				FilterSubject:     FixedStreamDetails{streamName}.subject(topic),
+				InactiveThreshold: 2 * time.Minute,
+				AckPolicy:         jetstream.AckExplicitPolicy,
 			},
 		)
 	}
@@ -158,13 +159,12 @@ func EphemeralConsumerFromStaticStream(streamName string) ResourceInitializer {
 func createOrUpdateConsumer(ctx context.Context,
 	js jetstream.JetStream,
 	topic string,
-	configureStream StreamConfigurator,
+	streamDetails StreamDetailer,
 	consumerConfig jetstream.ConsumerConfig,
 ) (
 	jetstream.Consumer,
 	error) {
-	streamConfig := configureStream(topic)
-	stream, err := js.Stream(ctx, streamConfig.Name)
+	stream, err := js.Stream(ctx, streamDetails.streamName(topic))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get stream for topic %s: %w", topic, err)
 	}
