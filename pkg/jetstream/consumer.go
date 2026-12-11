@@ -19,12 +19,12 @@ type StreamConfigurator func(string) jetstream.StreamConfig
 // Example: you need a job to be run on a specific worker of many
 // Set the stream name to be the global subject and the topic can then be an id for the server.
 type StaticStreamConfigurer struct {
-	streamName string
+	StreamName string
 }
 
 func (s StaticStreamConfigurer) config(topic string) jetstream.StreamConfig {
 	return jetstream.StreamConfig{
-		Name:     s.streamName,
+		Name:     s.StreamName,
 		Subjects: []string{topic},
 	}
 }
