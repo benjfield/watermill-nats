@@ -22,7 +22,7 @@ type StaticStreamConfigurer struct {
 	StreamName string
 }
 
-func (s StaticStreamConfigurer) config(topic string) jetstream.StreamConfig {
+func (s StaticStreamConfigurer) Config(topic string) jetstream.StreamConfig {
 	return jetstream.StreamConfig{
 		Name:     s.StreamName,
 		Subjects: []string{topic},
@@ -145,7 +145,7 @@ func EphemeralConsumerFromStaticStream(streamName string) ResourceInitializer {
 			ctx,
 			js,
 			topic,
-			StaticStreamConfigurer{streamName}.config,
+			StaticStreamConfigurer{streamName}.Config,
 			jetstream.ConsumerConfig{
 				Name:          fmt.Sprintf("watermill__%s__%s", topic, watermill.NewShortUUID()),
 				FilterSubject: topic,
