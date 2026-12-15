@@ -9,6 +9,7 @@ import (
 	"github.com/ThreeDotsLabs/watermill"
 	"github.com/ThreeDotsLabs/watermill/message"
 	watermillSync "github.com/ThreeDotsLabs/watermill/pubsub/sync"
+	"github.com/davecgh/go-spew/spew"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -18,21 +19,23 @@ var _ message.Subscriber = &Subscriber{}
 // Subscriber provides a watermill subscriber interface to NATS JetStream
 type Subscriber struct {
 	StreamDetailer
-	nc                *nats.Conn
-	js                jetstream.JetStream
-	logger            watermill.LoggerAdapter
-	closed            bool
-	closing           chan struct{}
-	ackWait           time.Duration
-	outputsWg         *sync.WaitGroup
-	closeTimeout      time.Duration
-	subsLock          *sync.RWMutex
-	consumerBuilder   ResourceInitializer
-	nakDelay          Delay
-	configureConsumer ConsumerConfigurator
-	consumeOptions    []jetstream.PullConsumeOpt
-	ackAsync          bool
-	unmarshaler       Unmarshaler
+	nc                    *nats.Conn
+	js                    jetstream.JetStream
+	logger                watermill.LoggerAdapter
+	closed                bool
+	closing               chan struct{}
+	messageHandlerClosed  bool
+	messageHandlerClosing chan struct{}
+	ackWait               time.Duration
+	outputsWg             *sync.WaitGroup
+	closeTimeout          time.Duration
+	subsLock              *sync.RWMutex
+	consumerBuilder       ResourceInitializer
+	nakDelay              Delay
+	configureConsumer     ConsumerConfigurator
+	consumeOptions        []jetstream.PullConsumeOpt
+	ackAsync              bool
+	unmarshaler           Unmarshaler
 }
 
 // NewSubscriber creates a new watermill JetStream subscriber.
@@ -60,20 +63,21 @@ func newSubscriber(nc *nats.Conn, config *SubscriberConfig) (*Subscriber, error)
 	}
 
 	sub := &Subscriber{
-		StreamDetailer:  config.StreamInitialisationDetails,
-		nc:              nc,
-		js:              js,
-		closing:         make(chan struct{}),
-		logger:          config.Logger,
-		ackWait:         config.AckWaitTimeout,
-		outputsWg:       &sync.WaitGroup{},
-		closeTimeout:    5 * time.Second,
-		subsLock:        &sync.RWMutex{},
-		consumerBuilder: config.ResourceInitializer,
-		consumeOptions:  config.ConsumeOptions,
-		ackAsync:        config.AckAsync,
-		nakDelay:        config.NakDelay,
-		unmarshaler:     config.Unmarshaler,
+		StreamDetailer:        config.StreamInitialisationDetails,
+		nc:                    nc,
+		js:                    js,
+		closing:               make(chan struct{}),
+		messageHandlerClosing: make(chan struct{}),
+		logger:                config.Logger,
+		ackWait:               config.AckWaitTimeout,
+		outputsWg:             &sync.WaitGroup{},
+		closeTimeout:          5 * time.Second,
+		subsLock:              &sync.RWMutex{},
+		consumerBuilder:       config.ResourceInitializer,
+		consumeOptions:        config.ConsumeOptions,
+		ackAsync:              config.AckAsync,
+		nakDelay:              config.NakDelay,
+		unmarshaler:           config.Unmarshaler,
 	}
 
 	if len(sub.consumeOptions) == 0 {
@@ -111,6 +115,7 @@ func (s *Subscriber) Subscribe(ctx context.Context, topic string) (<-chan *messa
 		output,
 	)
 	if err != nil {
+		spew.Dump(err)
 		return nil, err
 	}
 
@@ -126,8 +131,10 @@ func (s *Subscriber) monitor(ctx context.Context,
 	topic string,
 	output chan *message.Message,
 	cc jetstream.ConsumeContext) {
-	defer s.outputsWg.Done()
-	defer cc.Drain()
+	defer func() {
+		close(output)
+		s.outputsWg.Done()
+	}()
 
 	var err error
 	keepRunning := true
@@ -135,6 +142,7 @@ func (s *Subscriber) monitor(ctx context.Context,
 	for keepRunning {
 		select {
 		case <-cc.Closed():
+			fmt.Println("Closed consumer")
 			s.logger.Info("Consumer transport closed, attempting to recreate and reconnect", nil)
 			cc, err = s.createAndConnectConsumer(ctx, topic, output)
 			if err != nil {
@@ -146,14 +154,28 @@ func (s *Subscriber) monitor(ctx context.Context,
 			}
 			//unblock
 		case <-s.closing:
+			//This drops all messages in the handler but this is how the handler currently behaves anyway
+			//This waits for the message handler to be closed
+			cc.Drain()
+			<-cc.Closed()
+			fmt.Println("Waiting for message handler to close")
+			<-s.messageHandlerClosing
+			fmt.Println("Message handler closed")
 			keepRunning = false
 			//unblock
 		case <-ctx.Done():
+			fmt.Println("b")
+			//This drains all messages and forces them to process.
+			//It then waits for all messages to be processed
+			cc.Drain()
+			<-cc.Closed()
+			fmt.Println("Waiting for message handler to close")
+			<-s.messageHandlerClosing
+			fmt.Println("Message handler closed")
 			keepRunning = false
 			//unblock
 		}
 	}
-	close(output)
 }
 
 func (s *Subscriber) createAndConnectConsumer(
@@ -185,12 +207,13 @@ func (s *Subscriber) Close() error {
 
 	close(s.closing)
 
-	// TODO: if we support shared connections don't always close
-	if err := s.nc.Drain(); err != nil {
-		return fmt.Errorf("failed to drain connection: %w", err)
-	}
+	// // TODO: if we support shared connections don't always close
+	// if err := s.nc.Drain(); err != nil {
+	// 	return fmt.Errorf("failed to drain connection: %w", err)
+	// }
 
 	if watermillSync.WaitGroupTimeout(s.outputsWg, s.closeTimeout) {
+		spew.Dump("HERE")
 		return fmt.Errorf("output wait group did not finish within alloted %s", s.closeTimeout.String())
 	}
 

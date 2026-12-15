@@ -112,6 +112,26 @@ func EphemeralConsumer() ResourceInitializer {
 	}
 }
 
+// This is purely for testing purposes
+func GroupedEphemeralConsumerNoWaitToCleanup(groupName string) ResourceInitializer {
+	return func(
+		ctx context.Context,
+		js jetstream.JetStream,
+		topic string,
+	) (jetstream.Consumer, error) {
+		return createOrUpdateConsumer(
+			ctx,
+			js,
+			topic,
+			SimpleStreamDetails{},
+			jetstream.ConsumerConfig{
+				Name:      fmt.Sprintf("watermill__%s__%s", topic, watermill.NewShortUUID()),
+				AckPolicy: jetstream.AckExplicitPolicy,
+			},
+		)
+	}
+}
+
 // EphemeralConsumer builds a callback to create a consumer with a static subject name
 // No group name ensures that it is created using Name NOT Durable and will automatically delete itself on disconnect
 func EphemeralConsumerFromFixedStream(streamName string) ResourceInitializer {

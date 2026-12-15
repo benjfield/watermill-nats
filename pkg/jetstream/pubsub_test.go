@@ -48,7 +48,7 @@ func TestPublishSubscribe(t *testing.T) {
 				URL:                 url,
 				Logger:              logger,
 				AckWaitTimeout:      1 * time.Second,
-				ResourceInitializer: jetstream.GroupedConsumer(consumerGroup)})
+				ResourceInitializer: jetstream.GroupedEphemeralConsumerNoWaitToCleanup(consumerGroup)})
 			if err != nil {
 				t.Fatalf("creating subscriber: %s", err)
 			}

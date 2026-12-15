@@ -11,6 +11,18 @@ import (
 
 type handleFunc = func(ctx context.Context, msg jetstream.Msg, output chan *message.Message)
 
+func (s *Subscriber) closeMessageHandler() {
+	s.subsLock.Lock()
+	defer s.subsLock.Unlock()
+
+	if s.messageHandlerClosed {
+		return
+	}
+	s.messageHandlerClosed = true
+
+	close(s.messageHandlerClosing)
+}
+
 // handleMsg provides the core processing logic for a single JetStream message
 func (s *Subscriber) handleMsg(ctx context.Context, msg jetstream.Msg, output chan *message.Message) {
 	m, err := s.unmarshaler.Unmarshal(msg)
@@ -24,7 +36,7 @@ func (s *Subscriber) handleMsg(ctx context.Context, msg jetstream.Msg, output ch
 		"Len":             len(msg.Data()),
 	}
 
-	s.logger.Info("got msg", messageLogFields)
+	// s.logger.Info("got msg", messageLogFields)
 
 	ctx, cancelCtx := context.WithCancel(ctx)
 	m.SetContext(ctx)
@@ -35,17 +47,23 @@ func (s *Subscriber) handleMsg(ctx context.Context, msg jetstream.Msg, output ch
 
 	s.subsLock.RLock()
 	closed := s.closed
+	messageHandlerClosed := s.messageHandlerClosed
 	s.subsLock.RUnlock()
 	if closed {
+		if !messageHandlerClosed {
+			s.closeMessageHandler()
+		}
 		s.logger.Trace("Closed, message discarded", messageLogFields)
 		return
 	}
 
 	select {
 	case <-s.closing:
+		s.closeMessageHandler()
 		s.logger.Trace("Closing, message discarded", messageLogFields)
 		return
 	case <-ctx.Done():
+		s.closeMessageHandler()
 		s.logger.Trace("Context cancelled, message discarded", messageLogFields)
 		return
 	// if this is first can risk 'send on closed channel' errors
@@ -109,9 +127,11 @@ func (s *Subscriber) handleMsg(ctx context.Context, msg jetstream.Msg, output ch
 		s.logger.Trace("Ack timeout", messageLogFields)
 		return
 	case <-s.closing:
+		s.closeMessageHandler()
 		s.logger.Trace("Closing, message discarded before ack", messageLogFields)
 		return
 	case <-ctx.Done():
+		s.closeMessageHandler()
 		s.logger.Trace("Context cancelled, message discarded before ack", messageLogFields)
 		return
 	}
