@@ -88,6 +88,12 @@ type SubscriberConfig struct {
 	AckAsync bool
 
 	Unmarshaler Unmarshaler
+
+	//The timeout for the consumer creation. If not supplied, it will default to the nats connection timeout which is always 2s.
+	ConsumerCreationTimeout time.Duration
+
+	//The number of times to retry consumer creation. Defaults to 0 - no retries
+	ConsumerCreationRetryAttempts uint
 }
 
 // setDefaults sets default values needed for a subscriber if unset

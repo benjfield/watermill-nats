@@ -19,22 +19,24 @@ var _ message.Subscriber = &Subscriber{}
 // Subscriber provides a watermill subscriber interface to NATS JetStream
 type Subscriber struct {
 	StreamDetailer
-	nc                *nats.Conn
-	sharedNatsConn    bool
-	js                jetstream.JetStream
-	logger            watermill.LoggerAdapter
-	closed            bool
-	closing           chan struct{}
-	ackWait           time.Duration
-	outputsWg         *sync.WaitGroup
-	closeTimeout      time.Duration
-	subsLock          *sync.RWMutex
-	consumerBuilder   ResourceInitializer
-	nakDelay          Delay
-	configureConsumer ConsumerConfigurator
-	consumeOptions    []jetstream.PullConsumeOpt
-	ackAsync          bool
-	unmarshaler       Unmarshaler
+	nc                            *nats.Conn
+	sharedNatsConn                bool
+	js                            jetstream.JetStream
+	logger                        watermill.LoggerAdapter
+	closed                        bool
+	closing                       chan struct{}
+	ackWait                       time.Duration
+	outputsWg                     *sync.WaitGroup
+	closeTimeout                  time.Duration
+	subsLock                      *sync.RWMutex
+	consumerBuilder               ResourceInitializer
+	nakDelay                      Delay
+	configureConsumer             ConsumerConfigurator
+	consumeOptions                []jetstream.PullConsumeOpt
+	ackAsync                      bool
+	unmarshaler                   Unmarshaler
+	consumerCreationTimeout       time.Duration
+	consumerCreationRetryAttempts uint
 }
 
 // NewSubscriber creates a new watermill JetStream subscriber.
@@ -177,17 +179,45 @@ func (s *Subscriber) monitor(ctx context.Context,
 	}
 }
 
+func (s *Subscriber) buildConsumerWithTimeout(
+	ctx context.Context,
+	topic string,
+) (jetstream.Consumer, error) {
+	var cancel context.CancelFunc
+	if s.consumerCreationTimeout > 0*time.Second {
+		ctx, cancel = context.WithTimeout(ctx, s.consumerCreationTimeout)
+		defer cancel()
+	}
+
+	return s.consumerBuilder(ctx, s.js, topic)
+}
+
 func (s *Subscriber) createAndConnectConsumer(
 	ctx context.Context,
 	topic string,
 	output chan *message.Message,
 ) (jetstream.ConsumeContext, error) {
-	consumer, err := s.consumerBuilder(ctx, s.js, topic)
+	var consumer jetstream.Consumer
+	var err error
+	for i := range s.consumerCreationRetryAttempts + 1 {
+		consumer, err = s.buildConsumerWithTimeout(ctx, topic)
+		if err != nil {
+			s.logger.Info(fmt.Sprintf("Failed to build consumer with error %q. Attempt %d of %d", err, i+1, s.consumerCreationRetryAttempts+1), nil)
+		} else {
+			s.logger.Info(fmt.Sprintf("Built consumer for topic %s", topic), nil)
+			break
+		}
+	}
+	if err != nil {
+		s.logger.Error("Failed to build consumer", err, nil)
+		return nil, fmt.Errorf("failed to build jetstream consumer: %w", err)
+	}
 
 	cc, err := consumer.Consume(func(msg jetstream.Msg) {
 		s.handleMsg(ctx, msg, output)
 	}, s.consumeOptions...)
 	if err != nil {
+		s.logger.Error("Failed to start consume with consumer.", err, nil)
 		return nil, fmt.Errorf("failed to start jetstream consumer: %w", err)
 	}
 

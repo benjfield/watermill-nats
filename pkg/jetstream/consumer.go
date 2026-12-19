@@ -144,6 +144,9 @@ func createOrUpdateConsumer(
 ) (
 	jetstream.Consumer,
 	error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
 	stream, err := js.Stream(ctx, streamDetails.streamName(topic))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get stream for topic %s: %w", topic, err)
